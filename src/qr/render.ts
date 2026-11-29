@@ -3,7 +3,7 @@ import QRCode from 'qrcode'
 export type ECLevel = 'L' | 'M' | 'Q' | 'H'
 export type Weight = 400 | 700 | 900
 export type PlateShape = 'circle' | 'rounded' | 'square'
-export type CenterMode = 'none' | 'logo' | 'text'
+export type BadgeMode = 'logo' | 'text'
 
 export interface TextOpts {
   text: string
@@ -15,6 +15,44 @@ export interface TextOpts {
 export interface LabelOpts extends TextOpts {
   /** Font size as % of the QR width. */
   size: number
+}
+
+export interface Badge extends TextOpts {
+  id: number
+  mode: BadgeMode
+  logo: HTMLImageElement | null
+  /** Plate size as a fraction of the QR width. */
+  size: number
+  /** Plate center, as fractions of the QR width (0 = left/top, 1 = right/bottom). */
+  x: number
+  y: number
+  plate: boolean
+  plateColor: string
+  plateShape: PlateShape
+  /** Border width as a fraction of the plate size (0 = none). */
+  border: number
+  borderColor: string
+}
+
+export function newBadge(id: number, p: Partial<Badge> = {}): Badge {
+  return {
+    id,
+    mode: 'logo',
+    logo: null,
+    size: 0.22,
+    x: 0.5,
+    y: 0.5,
+    plate: true,
+    plateColor: '#ffffff',
+    plateShape: 'circle',
+    border: 0,
+    borderColor: '#a78bfa',
+    text: 'LOGO',
+    font: 'Poppins',
+    weight: 900,
+    color: '#dc2626',
+    ...p,
+  }
 }
 
 export interface Design {
@@ -39,15 +77,8 @@ export interface Design {
     tint: boolean
     tintColor: string
   }
-  center: TextOpts & {
-    mode: CenterMode
-    logo: HTMLImageElement | null
-    /** Plate size as a fraction of the QR width. */
-    size: number
-    plate: boolean
-    plateColor: string
-    plateShape: PlateShape
-  }
+  /** Logos / text plates placed over the QR (drawn in order). */
+  badges: Badge[]
   top: LabelOpts
   bottom: LabelOpts
 }
@@ -72,18 +103,7 @@ export const defaultDesign: Design = {
     tint: false,
     tintColor: '#dcfce7',
   },
-  center: {
-    mode: 'none',
-    logo: null,
-    size: 0.22,
-    plate: true,
-    plateColor: '#ffffff',
-    plateShape: 'circle',
-    text: 'LOGO',
-    font: 'Poppins',
-    weight: 900,
-    color: '#dc2626',
-  },
+  badges: [],
   top: { text: '', font: 'Poppins', weight: 700, color: '#1f2937', size: 8 },
   bottom: { text: '', font: 'Poppins', weight: 700, color: '#1f2937', size: 7 },
 }
@@ -195,6 +215,44 @@ function drawLabel(ctx: CanvasRenderingContext2D, l: LabelOpts, size: number, y:
   drawLines(ctx, lines, l, fs, size / 2, y + h / 2)
 }
 
+function drawBadge(ctx: CanvasRenderingContext2D, b: Badge, x0: number, y0: number, s: number) {
+  const cx = x0 + s / 2
+  const cy = y0 + s / 2
+  if (b.plate) {
+    ctx.fillStyle = b.plateColor
+    shapePath(ctx, b.plateShape, x0, y0, s)
+    ctx.fill()
+  }
+  // Usable square inside the plate.
+  const inner = b.plate ? s * (b.plateShape === 'circle' ? 0.68 : 0.82) : s
+  if (b.mode === 'logo' && b.logo) {
+    const img = b.logo
+    const ratio = Math.min(inner / img.naturalWidth, inner / img.naturalHeight)
+    const w = img.naturalWidth * ratio
+    const h = img.naturalHeight * ratio
+    ctx.save()
+    if (b.plate) {
+      shapePath(ctx, b.plateShape, x0, y0, s)
+      ctx.clip()
+    }
+    ctx.drawImage(img, cx - w / 2, cy - h / 2, w, h)
+    ctx.restore()
+  } else {
+    const lines = splitLines(b.text)
+    const fs = fitFontSize(ctx, lines, b, inner, inner * 0.7)
+    ctx.fillStyle = b.color
+    drawLines(ctx, lines, b, fs, cx, cy)
+  }
+  if (b.border > 0) {
+    // Stroke inside the plate edge so it never covers extra modules.
+    const lw = b.border * s
+    ctx.lineWidth = lw
+    ctx.strokeStyle = b.borderColor
+    shapePath(ctx, b.plateShape, x0 + lw / 2, y0 + lw / 2, s - lw)
+    ctx.stroke()
+  }
+}
+
 export interface RenderResult {
   error?: string
   /** QR version actually used (1–40). */
@@ -246,31 +304,32 @@ export function renderQR(
   const ex = (i: number) => Math.round(qx + i * cell)
   const ey = (i: number) => Math.round(qy + i * cell)
 
-  // Center plate (logo or text) and the modules it clears.
-  const c = d.center
-  const hasCenter =
-    (c.mode === 'logo' && c.logo !== null) || (c.mode === 'text' && splitLines(c.text).length > 0)
-  const plate = c.size * qrW
-  const px0 = qx + (qrW - plate) / 2
-  const py0 = qy + (qrW - plate) / 2
-  const pcx = px0 + plate / 2
-  const pcy = py0 + plate / 2
+  // Badges (logos / text plates) and the modules they clear.
   const clearance = cell * 0.5
+  const plates = d.badges
+    .filter((b) => (b.mode === 'logo' ? b.logo !== null : splitLines(b.text).length > 0))
+    .map((b) => {
+      const s = b.size * qrW
+      const cx = qx + b.x * qrW
+      const cy = qy + b.y * qrW
+      return { b, s, cx, cy, x0: cx - s / 2, y0: cy - s / 2 }
+    })
   const isCleared = (r: number, col: number) => {
-    if (!hasCenter) return false
     const x0 = qx + col * cell
     const y0 = qy + r * cell
-    if (c.plateShape === 'circle') {
-      const nx = Math.max(x0, Math.min(pcx, x0 + cell))
-      const ny = Math.max(y0, Math.min(pcy, y0 + cell))
-      return Math.hypot(nx - pcx, ny - pcy) < plate / 2 + clearance
-    }
-    return (
-      x0 + cell > px0 - clearance &&
-      x0 < px0 + plate + clearance &&
-      y0 + cell > py0 - clearance &&
-      y0 < py0 + plate + clearance
-    )
+    return plates.some((p) => {
+      if (p.b.plateShape === 'circle') {
+        const nx = Math.max(x0, Math.min(p.cx, x0 + cell))
+        const ny = Math.max(y0, Math.min(p.cy, y0 + cell))
+        return Math.hypot(nx - p.cx, ny - p.cy) < p.s / 2 + clearance
+      }
+      return (
+        x0 + cell > p.x0 - clearance &&
+        x0 < p.x0 + p.s + clearance &&
+        y0 + cell > p.y0 - clearance &&
+        y0 < p.y0 + p.s + clearance
+      )
+    })
   }
 
   const coverage = d.mask.enabled ? computeMaskCoverage(n, d.mask) : null
@@ -294,35 +353,7 @@ export function renderQR(
     }
   }
 
-  if (hasCenter) {
-    if (c.plate) {
-      ctx.fillStyle = c.plateColor
-      shapePath(ctx, c.plateShape, px0, py0, plate)
-      ctx.fill()
-    }
-    // Usable square inside the plate.
-    const inner = c.plate ? plate * (c.plateShape === 'circle' ? 0.68 : 0.82) : plate
-    const ix = pcx - inner / 2
-    const iy = pcy - inner / 2
-    if (c.mode === 'logo' && c.logo) {
-      const img = c.logo
-      const ratio = Math.min(inner / img.naturalWidth, inner / img.naturalHeight)
-      const w = img.naturalWidth * ratio
-      const h = img.naturalHeight * ratio
-      ctx.save()
-      if (c.plate) {
-        shapePath(ctx, c.plateShape, px0, py0, plate)
-        ctx.clip()
-      }
-      ctx.drawImage(img, ix + (inner - w) / 2, iy + (inner - h) / 2, w, h)
-      ctx.restore()
-    } else {
-      const lines = splitLines(c.text)
-      const fs = fitFontSize(ctx, lines, c, inner, inner * 0.7)
-      ctx.fillStyle = c.color
-      drawLines(ctx, lines, c, fs, pcx, pcy)
-    }
-  }
+  for (const p of plates) drawBadge(ctx, p.b, p.x0, p.y0, p.s)
 
   drawLabel(ctx, d.top, size, 0, topH)
   drawLabel(ctx, d.bottom, size, topH + size, bottomH)

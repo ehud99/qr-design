@@ -4,7 +4,9 @@ import {
   defaultDesign,
   fontCss,
   renderQR,
-  type CenterMode,
+  newBadge,
+  type Badge,
+  type BadgeMode,
   type Design,
   type ECLevel,
   type LabelOpts,
@@ -32,7 +34,16 @@ const PREVIEW_SIZE = 1024
 const SCAN_SIZE = 640
 
 type ScanState = 'checking' | 'ok' | 'fail'
-type SubKey = 'eyes' | 'mask' | 'center' | 'top' | 'bottom'
+type SubKey = 'eyes' | 'mask' | 'top' | 'bottom'
+const MAX_BADGES = 4
+
+const POSITIONS: [string, number, number][] = [
+  ['Centro', 0.5, 0.5],
+  ['Arriba', 0.5, 0.08],
+  ['Abajo', 0.5, 0.92],
+  ['Izquierda', 0.08, 0.5],
+  ['Derecha', 0.92, 0.5],
+]
 
 export default function App() {
   const [design, setDesign] = useState<Design>(defaultDesign)
@@ -48,7 +59,7 @@ export default function App() {
     setDesign((d) => ({ ...d, [key]: { ...d[key], ...p } }))
 
   // Make sure web fonts are loaded before drawing them on the canvas.
-  const usedFonts = [design.mask, design.center, design.top, design.bottom]
+  const usedFonts = [design.mask, design.top, design.bottom, ...design.badges]
     .map((t) => `${t.weight}|${t.font}`)
     .join(',')
   useEffect(() => {
@@ -87,12 +98,16 @@ export default function App() {
     return () => window.clearTimeout(t)
   }, [design, fontsTick])
 
-  const onLogo = (file: File | undefined) => {
-    if (!file) return
-    const img = new Image()
-    img.onload = () => patch('center', { logo: img, mode: 'logo' })
-    img.src = URL.createObjectURL(file)
-  }
+  const patchBadge = (id: number, p: Partial<Badge>) =>
+    setDesign((d) => ({ ...d, badges: d.badges.map((b) => (b.id === id ? { ...b, ...p } : b)) }))
+
+  const addBadge = () =>
+    setDesign((d) => {
+      const id = Math.max(0, ...d.badges.map((b) => b.id)) + 1
+      // First logo goes in the center; the next ones default to a small plate at the bottom.
+      const b = d.badges.length === 0 ? newBadge(id) : newBadge(id, { size: 0.12, y: 0.92 })
+      return { ...d, badges: [...d.badges, b] }
+    })
 
   const download = () => {
     const c = document.createElement('canvas')
@@ -103,7 +118,7 @@ export default function App() {
     a.click()
   }
 
-  const { eyes, mask, center } = design
+  const { eyes, mask } = design
 
   return (
     <div className="app">
@@ -230,81 +245,23 @@ export default function App() {
             )}
           </Panel>
 
-          <Panel title="Centro del QR">
-            <div className="segmented">
-              {(
-                [
-                  ['none', 'Nada'],
-                  ['logo', 'Logo'],
-                  ['text', 'Texto'],
-                ] as [CenterMode, string][]
-              ).map(([m, label]) => (
-                <button
-                  key={m}
-                  className={center.mode === m ? 'active' : ''}
-                  onClick={() => patch('center', { mode: m })}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {center.mode === 'logo' && (
-              <Field label="Imagen (PNG, JPG, SVG)">
-                <input type="file" accept="image/*" onChange={(e) => onLogo(e.target.files?.[0])} />
-              </Field>
-            )}
-            {center.mode === 'text' && (
-              <>
-                <textarea
-                  rows={2}
-                  value={center.text}
-                  onChange={(e) => patch('center', { text: e.target.value })}
-                />
-                <TextStyle value={center} onChange={(p) => patch('center', p)} colorLabel="Color del texto" />
-              </>
-            )}
-            {center.mode !== 'none' && (
-              <>
-                <Range
-                  label="Tamaño"
-                  value={center.size}
-                  min={0.1}
-                  max={0.35}
-                  step={0.01}
-                  format={(v) => `${Math.round(v * 100)}%`}
-                  onChange={(v) => patch('center', { size: v })}
-                />
-                <Check
-                  label="Placa de fondo"
-                  checked={center.plate}
-                  onChange={(v) => patch('center', { plate: v })}
-                />
-                <div className="row">
-                  <Field label="Forma">
-                    <select
-                      value={center.plateShape}
-                      onChange={(e) => patch('center', { plateShape: e.target.value as PlateShape })}
-                    >
-                      <option value="circle">Círculo</option>
-                      <option value="rounded">Redondeada</option>
-                      <option value="square">Cuadrada</option>
-                    </select>
-                  </Field>
-                  {center.plate && (
-                    <ColorField
-                      label="Color de placa"
-                      value={center.plateColor}
-                      onChange={(v) => patch('center', { plateColor: v })}
-                    />
-                  )}
-                </div>
-                {design.ecLevel !== 'H' && (
-                  <p className="warn">Con algo en el centro conviene usar corrección «Máxima».</p>
-                )}
-              </>
-            )}
-          </Panel>
+          {design.badges.map((b, i) => (
+            <BadgePanel
+              key={b.id}
+              index={i}
+              badge={b}
+              onChange={(p) => patchBadge(b.id, p)}
+              onRemove={() => update({ badges: design.badges.filter((x) => x.id !== b.id) })}
+            />
+          ))}
+          {design.badges.length < MAX_BADGES && (
+            <button className="add" onClick={addBadge}>
+              + Agregar logo
+            </button>
+          )}
+          {design.badges.length > 0 && design.ecLevel !== 'H' && (
+            <p className="warn">Con logos sobre el QR conviene usar corrección «Máxima».</p>
+          )}
 
           <LabelPanel title="Texto arriba" value={design.top} onChange={(p) => patch('top', p)} />
           <LabelPanel title="Texto abajo" value={design.bottom} onChange={(p) => patch('bottom', p)} />
@@ -344,10 +301,109 @@ export default function App() {
 
 /* ---------- small UI pieces ---------- */
 
+function BadgePanel(props: {
+  index: number
+  badge: Badge
+  onChange: (p: Partial<Badge>) => void
+  onRemove: () => void
+}) {
+  const { badge: b, onChange } = props
+  const onFile = (file: File | undefined) => {
+    if (!file) return
+    const img = new Image()
+    img.onload = () => onChange({ logo: img })
+    img.src = URL.createObjectURL(file)
+  }
+  const pct = (v: number) => `${Math.round(v * 100)}%`
+  return (
+    <Panel title={`Logo ${props.index + 1}`} action={{ label: 'Quitar', onClick: props.onRemove }}>
+      <div className="segmented">
+        {(
+          [
+            ['logo', 'Imagen'],
+            ['text', 'Texto'],
+          ] as [BadgeMode, string][]
+        ).map(([m, label]) => (
+          <button key={m} className={b.mode === m ? 'active' : ''} onClick={() => onChange({ mode: m })}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {b.mode === 'logo' ? (
+        <Field label="Imagen (PNG, JPG, SVG)">
+          <input type="file" accept="image/*" onChange={(e) => onFile(e.target.files?.[0])} />
+        </Field>
+      ) : (
+        <>
+          <textarea rows={2} value={b.text} onChange={(e) => onChange({ text: e.target.value })} />
+          <TextStyle value={b} onChange={onChange} colorLabel="Color del texto" />
+        </>
+      )}
+
+      <Field label="Posición">
+        <div className="chips">
+          {POSITIONS.map(([label, x, y]) => (
+            <button
+              key={label}
+              className={b.x === x && b.y === y ? 'active' : ''}
+              onClick={() => onChange({ x, y })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </Field>
+      <div className="row">
+        <Range label="Horizontal" value={b.x} min={0} max={1} step={0.01} format={pct} onChange={(x) => onChange({ x })} />
+        <Range label="Vertical" value={b.y} min={0} max={1} step={0.01} format={pct} onChange={(y) => onChange({ y })} />
+      </div>
+      <Range
+        label="Tamaño"
+        value={b.size}
+        min={0.06}
+        max={0.35}
+        step={0.01}
+        format={pct}
+        onChange={(size) => onChange({ size })}
+      />
+
+      <Check label="Placa de fondo" checked={b.plate} onChange={(plate) => onChange({ plate })} />
+      <div className="row">
+        <Field label="Forma">
+          <select value={b.plateShape} onChange={(e) => onChange({ plateShape: e.target.value as PlateShape })}>
+            <option value="circle">Círculo</option>
+            <option value="rounded">Redondeada</option>
+            <option value="square">Cuadrada</option>
+          </select>
+        </Field>
+        {b.plate && (
+          <ColorField label="Color de placa" value={b.plateColor} onChange={(plateColor) => onChange({ plateColor })} />
+        )}
+      </div>
+      <div className="row">
+        <Range
+          label="Borde"
+          value={b.border}
+          min={0}
+          max={0.1}
+          step={0.005}
+          format={(v) => (v === 0 ? 'sin borde' : pct(v))}
+          onChange={(border) => onChange({ border })}
+        />
+        {b.border > 0 && (
+          <ColorField label="Color del borde" value={b.borderColor} onChange={(borderColor) => onChange({ borderColor })} />
+        )}
+      </div>
+    </Panel>
+  )
+}
+
 function Panel(props: {
   title: string
   hint?: string
   toggle?: { checked: boolean; onChange: (v: boolean) => void }
+  action?: { label: string; onClick: () => void }
   children: ReactNode
 }) {
   const { toggle } = props
@@ -360,6 +416,11 @@ function Panel(props: {
             <input type="checkbox" checked={toggle.checked} onChange={(e) => toggle.onChange(e.target.checked)} />
             <span />
           </label>
+        )}
+        {props.action && (
+          <button className="link" onClick={props.action.onClick}>
+            {props.action.label}
+          </button>
         )}
       </div>
       {props.hint && <p className="hint">{props.hint}</p>}
