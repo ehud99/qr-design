@@ -372,6 +372,7 @@ function BadgePanel(props: {
       <div className="row">
         <Field label="Forma">
           <select value={b.plateShape} onChange={(e) => onChange({ plateShape: e.target.value as PlateShape })}>
+            <option value="none">Sin forma (sigue el logo)</option>
             <option value="circle">Círculo</option>
             <option value="rounded">Redondeada</option>
             <option value="square">Cuadrada</option>

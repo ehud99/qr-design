@@ -2,7 +2,8 @@ import QRCode from 'qrcode'
 
 export type ECLevel = 'L' | 'M' | 'Q' | 'H'
 export type Weight = 400 | 700 | 900
-export type PlateShape = 'circle' | 'rounded' | 'square'
+/** 'none' = no geometric plate: plate and border follow the logo's own contour. */
+export type PlateShape = 'none' | 'circle' | 'rounded' | 'square'
 export type BadgeMode = 'logo' | 'text'
 
 export interface TextOpts {
@@ -215,6 +216,86 @@ function drawLabel(ctx: CanvasRenderingContext2D, l: LabelOpts, size: number, y:
   drawLines(ctx, lines, l, fs, size / 2, y + h / 2)
 }
 
+/** The logo (or text) alone, contain-fit into s×s, centered in a W×W canvas. */
+function silhouette(b: Badge, s: number, W: number): HTMLCanvasElement {
+  const c = document.createElement('canvas')
+  c.width = c.height = W
+  const ctx = c.getContext('2d')
+  if (!ctx) return c
+  if (b.mode === 'logo' && b.logo) {
+    const img = b.logo
+    const ratio = Math.min(s / img.naturalWidth, s / img.naturalHeight)
+    const w = img.naturalWidth * ratio
+    const h = img.naturalHeight * ratio
+    ctx.drawImage(img, (W - w) / 2, (W - h) / 2, w, h)
+  } else {
+    const lines = splitLines(b.text)
+    const fs = fitFontSize(ctx, lines, b, s, s * 0.7)
+    ctx.fillStyle = b.color
+    drawLines(ctx, lines, b, fs, W / 2, W / 2)
+  }
+  return c
+}
+
+/** Grows the opaque area of `src` by `r` px and paints it in a flat color. */
+function dilate(src: HTMLCanvasElement, r: number, color: string): HTMLCanvasElement {
+  const out = document.createElement('canvas')
+  out.width = out.height = src.width
+  const ctx = out.getContext('2d')
+  if (!ctx) return out
+  if (r > 0) {
+    const steps = Math.max(16, Math.ceil(r * 1.5))
+    for (const rr of [r, r * 0.66, r * 0.33]) {
+      for (let k = 0; k < steps; k++) {
+        const a = (k / steps) * Math.PI * 2
+        ctx.drawImage(src, Math.cos(a) * rr, Math.sin(a) * rr)
+      }
+    }
+  }
+  ctx.drawImage(src, 0, 0)
+  ctx.globalCompositeOperation = 'source-in'
+  ctx.fillStyle = color
+  ctx.fillRect(0, 0, out.width, out.height)
+  return out
+}
+
+/**
+ * Badge with no geometric shape: the optional plate and border hug the
+ * logo's contour, and the cleared modules follow that same contour.
+ */
+function buildContourArt(b: Badge, s: number, clearance: number) {
+  const pad = b.plate ? s * 0.06 : 0
+  const bw = b.border * s
+  const margin = Math.ceil(pad + bw + clearance) + 2
+  const size = Math.ceil(s) + margin * 2
+  const sil = silhouette(b, s, size)
+
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    if (bw > 0) ctx.drawImage(dilate(sil, pad + bw, b.borderColor), 0, 0)
+    if (pad > 0) ctx.drawImage(dilate(sil, pad, b.plateColor), 0, 0)
+    ctx.drawImage(sil, 0, 0)
+  }
+
+  const zone = dilate(sil, pad + bw + clearance, '#000')
+  const alpha = zone.getContext('2d')?.getImageData(0, 0, size, size).data
+  /** True if any visible pixel of the cleared zone falls in the cell (art-local px). */
+  const covers = (x: number, y: number, cell: number) => {
+    if (!alpha) return false
+    const xa = Math.max(0, Math.floor(x))
+    const ya = Math.max(0, Math.floor(y))
+    const xb = Math.min(size, Math.ceil(x + cell))
+    const yb = Math.min(size, Math.ceil(y + cell))
+    for (let py = ya; py < yb; py++) {
+      for (let px = xa; px < xb; px++) if (alpha[(py * size + px) * 4 + 3] > 40) return true
+    }
+    return false
+  }
+  return { canvas, size, covers }
+}
+
 function drawBadge(ctx: CanvasRenderingContext2D, b: Badge, x0: number, y0: number, s: number) {
   const cx = x0 + s / 2
   const cy = y0 + s / 2
@@ -312,12 +393,14 @@ export function renderQR(
       const s = b.size * qrW
       const cx = qx + b.x * qrW
       const cy = qy + b.y * qrW
-      return { b, s, cx, cy, x0: cx - s / 2, y0: cy - s / 2 }
+      const art = b.plateShape === 'none' ? buildContourArt(b, s, clearance) : null
+      return { b, s, cx, cy, x0: cx - s / 2, y0: cy - s / 2, art }
     })
   const isCleared = (r: number, col: number) => {
     const x0 = qx + col * cell
     const y0 = qy + r * cell
     return plates.some((p) => {
+      if (p.art) return p.art.covers(x0 - (p.cx - p.art.size / 2), y0 - (p.cy - p.art.size / 2), cell)
       if (p.b.plateShape === 'circle') {
         const nx = Math.max(x0, Math.min(p.cx, x0 + cell))
         const ny = Math.max(y0, Math.min(p.cy, y0 + cell))
@@ -353,7 +436,10 @@ export function renderQR(
     }
   }
 
-  for (const p of plates) drawBadge(ctx, p.b, p.x0, p.y0, p.s)
+  for (const p of plates) {
+    if (p.art) ctx.drawImage(p.art.canvas, p.cx - p.art.size / 2, p.cy - p.art.size / 2)
+    else drawBadge(ctx, p.b, p.x0, p.y0, p.s)
+  }
 
   drawLabel(ctx, d.top, size, 0, topH)
   drawLabel(ctx, d.bottom, size, topH + size, bottomH)
